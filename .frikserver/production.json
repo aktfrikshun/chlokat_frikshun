@@ -1,0 +1,7 @@
+{
+  "repository": "aktfrikshun/chlokat_frikshun",
+  "staging_commit": "0adf98cb115165798706135ba3a2bdc9a80b11c4",
+  "staging_run_id": 52998702209,
+  "image": "ghcr.io/aktfrikshun/chlokat_frikshun",
+  "digest": "sha256:2675d23c80d60602ab7df30c1aecebcbfc2de1851db2383da417bbac71397bff"
+}
