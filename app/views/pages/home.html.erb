@@ -7,13 +7,40 @@
       for the people following the signal.
     </p>
 
-    <form class="archive-search" action="#" method="get">
+    <form class="archive-search" action="<%= root_path %>" method="get">
       <label for="q">Search artifacts</label>
       <div>
-        <input id="q" name="q" type="search" placeholder="Try songs, fragments, dates, lore, images">
+        <input id="q" name="q" type="search" maxlength="120" value="<%= @query %>" placeholder="Try songs, fragments, dates, lore, images">
         <button type="submit">Search</button>
       </div>
     </form>
+  </section>
+
+  <section class="archive-results" aria-label="Archive search results">
+    <% if @query_invalid %>
+      <p role="alert">Please enter a search of up to 120 characters.</p>
+    <% elsif !@catalog.available %>
+      <h2>Archive catalog not yet available</h2>
+      <p>The searchable public catalog is being prepared.</p>
+    <% else %>
+      <h2><%= @query.blank? ? "Recently published" : "Search results" %></h2>
+      <% if @results.empty? %>
+        <p>No matching public archive entries. Try a different search.</p>
+      <% end %>
+      <% @results.each do |entry| %>
+        <article class="archive-result">
+          <p class="eyebrow"><%= entry.fetch("kind").humanize %> · <%= entry.fetch("published_on") %></p>
+          <h3><%= entry.fetch("title") %></h3>
+          <p><%= entry.fetch("summary") %></p>
+          <% if entry.fetch("public_url") %>
+            <%= link_to "Explore published entry", entry.fetch("public_url"), rel: "noopener noreferrer" %>
+          <% end %>
+        </article>
+      <% end %>
+      <% if @results.size == PublicArchiveCatalog::MAX_RESULTS %>
+        <p>Showing up to 50 entries. Refine your search to narrow the results.</p>
+      <% end %>
+    <% end %>
   </section>
 
   <section class="archive-panels" aria-label="Archive entry points">

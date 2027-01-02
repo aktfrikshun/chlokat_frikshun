@@ -1,0 +1,94 @@
+name: FrikServer archive public search candidate
+on:
+  push:
+    branches: [frikserver-chlokat-public-search-candidate]
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: archive-public-search-candidate-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build-test-publish:
+    if: github.ref == 'refs/heads/frikserver-chlokat-public-search-candidate'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      IMAGE: ghcr.io/aktfrikshun/chlokat_frikshun:archive-search-candidate-${{ github.sha }}
+      PG_IMAGE: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build source-only amd64 candidate
+        run: |
+          set -euo pipefail
+          test ! -e public_catalog
+          docker build --platform linux/amd64 --label "org.opencontainers.image.source=https://github.com/aktfrikshun/chlokat_frikshun" --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" .
+          test "$(docker image inspect "$IMAGE" --format '{{.Os}}/{{.Architecture}}')" = linux/amd64
+          docker run --rm --network none --entrypoint sh "$IMAGE" -c 'test ! -e /rails/public_catalog'
+      - name: Run synthetic Rails tests and exact private HTTP search proof
+        run: |
+          set -euo pipefail
+          docker network create --internal archive-search-ci
+          fixture="$(mktemp -d "$RUNNER_TEMP/archive-search-fixture.XXXXXX")"
+          trap 'docker rm -f archive-search-ci-app archive-search-ci-db >/dev/null 2>&1 || true; docker network rm archive-search-ci >/dev/null 2>&1 || true; rm -rf -- "$fixture"' EXIT
+          chmod 755 "$fixture"
+          printf '%s\n' '{"format":1,"entries":[{"slug":"fixture-search-song","kind":"release","title":"Synthetic moon song","summary":"Fictional testing fragment","tags":["music"],"published_on":"2026-01-01","public_url":null},{"slug":"fixture-search-image","kind":"artifact","title":"Synthetic daytime drawing","summary":"Fictional testing art","tags":["visual"],"published_on":"2026-01-02","public_url":null}]}' > "$fixture/catalog.json"
+          chmod 444 "$fixture/catalog.json"
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          printf '::add-mask::%s\n' "$POSTGRES_PASSWORD"
+          export DATABASE_URL="postgresql://ci:${POSTGRES_PASSWORD}@archive-search-ci-db:5432/archive_ci"
+          export CACHE_DATABASE_URL="postgresql://ci:${POSTGRES_PASSWORD}@archive-search-ci-db:5432/archive_cache_ci"
+          export QUEUE_DATABASE_URL="postgresql://ci:${POSTGRES_PASSWORD}@archive-search-ci-db:5432/archive_queue_ci"
+          export CABLE_DATABASE_URL="postgresql://ci:${POSTGRES_PASSWORD}@archive-search-ci-db:5432/archive_cable_ci"
+          docker run -d --name archive-search-ci-db --network archive-search-ci -e POSTGRES_USER=ci -e POSTGRES_PASSWORD -e POSTGRES_DB=archive_ci "$PG_IMAGE"
+          for i in {1..30}; do docker exec archive-search-ci-db pg_isready -U ci -d archive_ci && break; sleep 2; done
+          docker exec archive-search-ci-db pg_isready -U ci -d archive_ci
+          for db in archive_cache_ci archive_queue_ci archive_cable_ci; do docker exec archive-search-ci-db createdb -U ci "$db"; done
+          docker run --rm --network archive-search-ci -e RAILS_ENV=test -e DATABASE_URL -e PARALLEL_WORKERS=1 "$IMAGE" ./bin/rails db:test:prepare test
+          # All four databases and the catalog are synthetic; no live credentials or deployment.
+          docker run -d --name archive-search-ci-app --network archive-search-ci -e RAILS_ENV=production -e SECRET_KEY_BASE_DUMMY=1 -e DATABASE_URL -e CACHE_DATABASE_URL -e QUEUE_DATABASE_URL -e CABLE_DATABASE_URL --mount "type=bind,src=$fixture,dst=/rails/public_catalog,readonly" "$IMAGE"
+          test "$(docker network inspect archive-search-ci --format '{{.Internal}}')" = true
+          test "$(docker inspect archive-search-ci-app --format '{{len .HostConfig.PortBindings}}')" = 0
+          for i in {1..30}; do
+            if docker exec archive-search-ci-app curl -fsS http://127.0.0.1:80/up >/dev/null; then break; fi
+            sleep 2
+          done
+          docker exec archive-search-ci-app curl -fsS http://127.0.0.1:80/up >/dev/null
+          docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/' > "$RUNNER_TEMP/archive-all.html"
+          grep -F 'Synthetic moon song' "$RUNNER_TEMP/archive-all.html" >/dev/null
+          grep -F 'Synthetic daytime drawing' "$RUNNER_TEMP/archive-all.html" >/dev/null
+          docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/?q=moon%20music' > "$RUNNER_TEMP/archive-match.html"
+          grep -F 'Synthetic moon song' "$RUNNER_TEMP/archive-match.html" >/dev/null
+          if grep -F 'Synthetic daytime drawing' "$RUNNER_TEMP/archive-match.html" >/dev/null; then exit 1; fi
+          docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/?q=no-match-fixture' | grep -F 'No matching public archive entries' >/dev/null
+          test "$(docker exec archive-search-ci-app curl -g -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:80/?q[]=fixture')" = 400
+          # Atomic replacement of the synthetic fixture with an invalid projection must hide every record.
+          printf '%s\n' '{"format":1,"entries":[{"private_body":"Synthetic denied field"}]}' > "$fixture/replacement.json"
+          chmod 444 "$fixture/replacement.json"
+          mv "$fixture/replacement.json" "$fixture/catalog.json"
+          docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/?q=moon' > "$RUNNER_TEMP/archive-blocked.html"
+          grep -F 'Archive catalog not yet available' "$RUNNER_TEMP/archive-blocked.html" >/dev/null
+          if grep -E 'Synthetic (moon song|denied field)' "$RUNNER_TEMP/archive-blocked.html" >/dev/null; then exit 1; fi
+      - name: Publish isolated candidate only after all tests
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE" | tee "$RUNNER_TEMP/archive-search-push.txt"
+          digest=$(awk '/digest: sha256:/ {for(i=1;i<=NF;i++) if($i=="digest:") print $(i+1)}' "$RUNNER_TEMP/archive-search-push.txt" | tail -1)
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          actual=$(docker buildx imagetools inspect "$IMAGE" | awk '/^Digest:/ {print $2; exit}')
+          [[ "$actual" == "$digest" ]]
+          jq -n --arg repository "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg commit "$GITHUB_SHA" --arg image "${IMAGE%:*}" --arg digest "$digest" --arg tag "${IMAGE##*:}" '{repository:$repository,branch:$branch,commit:$commit,image:$image,digest:$digest,tag:$tag,purpose:"archive-public-search-candidate"}' > archive-public-search-candidate.json
+      - name: Upload candidate-only proof; never deploy
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: archive-public-search-candidate-${{ github.sha }}
+          path: archive-public-search-candidate.json
+          retention-days: 7
+          if-no-files-found: error

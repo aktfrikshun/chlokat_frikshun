@@ -49,3 +49,7 @@
 # Ignore Docker-related files
 /.dockerignore
 /Dockerfile*
+
+# Keep runtime catalog out of build context and published images.
+/public_catalog
+public_catalog

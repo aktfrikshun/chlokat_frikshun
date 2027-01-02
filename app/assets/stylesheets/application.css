@@ -129,3 +129,16 @@ h1 {
     grid-template-columns: 1fr;
   }
 }
+
+.archive-results { margin-top: 38px; }
+.archive-result {
+  border: 1px solid #343841;
+  border-radius: 8px;
+  padding: 20px;
+  margin: 12px 0;
+  background: #181a20;
+  max-width: 780px;
+  overflow-wrap: anywhere;
+}
+.archive-result h3 { margin: 0 0 8px; }
+.archive-result a { color: #f08e95; }
