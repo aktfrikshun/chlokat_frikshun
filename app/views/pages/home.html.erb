@@ -7,7 +7,7 @@
       for the people following the signal.
     </p>
 
-    <form class="archive-search" action="<%= root_path %>" method="get">
+    <form class="archive-search" action="<%= archive_public_path("/") %>" method="get">
       <label for="q">Search artifacts</label>
       <div>
         <input id="q" name="q" type="search" maxlength="120" value="<%= @query %>" placeholder="Try songs, fragments, dates, lore, images">

@@ -72,6 +72,28 @@ jobs:
           docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/?q=moon' > "$RUNNER_TEMP/archive-blocked.html"
           grep -F 'Archive catalog not yet available' "$RUNNER_TEMP/archive-blocked.html" >/dev/null
           if grep -E 'Synthetic (moon song|denied field)' "$RUNNER_TEMP/archive-blocked.html" >/dev/null; then exit 1; fi
+          # Prefix-mode production HTTP proof uses the same synthetic-only DB and fixture.
+          docker rm -f archive-search-ci-app >/dev/null
+          printf '%s\n' '{"format":1,"entries":[{"slug":"fixture-search-song","kind":"release","title":"Synthetic moon song","summary":"Fictional testing fragment","tags":["music"],"published_on":"2026-01-01","public_url":null},{"slug":"fixture-search-image","kind":"artifact","title":"Synthetic daytime drawing","summary":"Fictional testing art","tags":["visual"],"published_on":"2026-01-02","public_url":null}]}' > "$fixture/replacement.json"
+          chmod 444 "$fixture/replacement.json"
+          mv "$fixture/replacement.json" "$fixture/catalog.json"
+          docker run -d --name archive-search-ci-app --network archive-search-ci -e RAILS_ENV=production -e RAILS_RELATIVE_URL_ROOT=/archive-search -e SECRET_KEY_BASE_DUMMY=1 -e DATABASE_URL -e CACHE_DATABASE_URL -e QUEUE_DATABASE_URL -e CABLE_DATABASE_URL --mount "type=bind,src=$fixture,dst=/rails/public_catalog,readonly" "$IMAGE"
+          for i in {1..30}; do
+            if docker exec archive-search-ci-app curl -fsS http://127.0.0.1:80/up >/dev/null; then break; fi
+            sleep 2
+          done
+          docker exec archive-search-ci-app curl -fsS 'http://127.0.0.1:80/?q=moon%20music' > "$RUNNER_TEMP/archive-prefixed.html"
+          grep -F 'Synthetic moon song' "$RUNNER_TEMP/archive-prefixed.html" >/dev/null
+          if grep -F 'Synthetic daytime drawing' "$RUNNER_TEMP/archive-prefixed.html" >/dev/null; then exit 1; fi
+          grep -F 'action="/archive-search/"' "$RUNNER_TEMP/archive-prefixed.html" >/dev/null
+          grep -F 'href="/archive-search/icon.png"' "$RUNNER_TEMP/archive-prefixed.html" >/dev/null
+          grep -F 'href="/archive-search/icon.svg"' "$RUNNER_TEMP/archive-prefixed.html" >/dev/null
+          stylesheet=$(grep -oE 'href="/archive-search/assets/[A-Za-z0-9._-]+[.]css"' "$RUNNER_TEMP/archive-prefixed.html" | head -1 | cut -d'"' -f2)
+          [[ "$stylesheet" =~ ^/archive-search/assets/[A-Za-z0-9._-]+[.]css$ ]]
+          docker exec archive-search-ci-app curl -fsS "http://127.0.0.1:80${stylesheet#/archive-search}" >/dev/null
+          docker exec archive-search-ci-app curl -fsS http://127.0.0.1:80/icon.png >/dev/null
+          docker exec archive-search-ci-app curl -fsS http://127.0.0.1:80/icon.svg >/dev/null
+          test "$(docker exec archive-search-ci-app curl -g -sS -o /dev/null -w '%{http_code}' 'http://127.0.0.1:80/?q[]=fixture')" = 400
       - name: Publish isolated candidate only after all tests
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
